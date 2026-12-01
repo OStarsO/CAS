@@ -463,6 +463,59 @@ body.hsr-playing .bg-layer{opacity:0}
 /* ✨ 原神：视频开场 + 揭晓卡牌弹跳 */
 .anim-genshin .roll-card.winner{animation:winPop .85s cubic-bezier(.2,1.4,.3,1)}
 .anim-genshin .draw-hint{color:rgba(255,238,200,.9)}
+
+/* ---------- 纯 CSS 演出（零资源 / 零解码，低配与弱网的兜底） ---------- */
+/* 🫧 粒子：细碎光点上浮 + 中心辉光呼吸；只动 transform，不触发重排重绘 */
+.anim-particle .fx-layer::before{
+  content:'';position:absolute;inset:-25%;
+  background-image:
+    radial-gradient(circle at 12% 78%, rgba(150,220,255,.9) 0 1.6px, transparent 2px),
+    radial-gradient(circle at 31% 60%, rgba(205,240,255,.75) 0 1.2px, transparent 2px),
+    radial-gradient(circle at 52% 86%, rgba(150,200,255,.85) 0 2px, transparent 2.4px),
+    radial-gradient(circle at 71% 68%, rgba(255,255,255,.7) 0 1.4px, transparent 2px),
+    radial-gradient(circle at 87% 82%, rgba(170,220,255,.8) 0 1.8px, transparent 2.2px),
+    radial-gradient(circle at 45% 30%, rgba(190,225,255,.55) 0 1.2px, transparent 2px);
+  animation:particleRise 3.6s linear infinite;will-change:transform;
+}
+@keyframes particleRise{
+  0%{transform:translate3d(0,20%,0);opacity:0}
+  14%{opacity:.95}
+  86%{opacity:.95}
+  100%{transform:translate3d(0,-24%,0);opacity:0}
+}
+.anim-particle .fx-layer::after{
+  content:'';position:absolute;left:50%;top:56%;width:520px;height:520px;margin:-260px 0 0 -260px;border-radius:50%;
+  background:radial-gradient(circle,rgba(120,200,255,.16),transparent 70%);
+  animation:particleGlow 2.6s ease-in-out infinite;will-change:transform
+}
+@keyframes particleGlow{0%,100%{transform:scale(.9);opacity:.45}50%{transform:scale(1.14);opacity:1}}
+.anim-particle .roll-card.rolling{animation:cardShake .3s ease-in-out infinite}
+.anim-particle .roll-card.winner{animation:winPop .85s cubic-bezier(.2,1.4,.3,1)}
+
+/* 🔆 光束：缓慢旋转的锥形光芒 + 中心脉冲 */
+.anim-beam .fx-layer::before{
+  content:'';position:absolute;left:50%;top:50%;width:1200px;height:1200px;margin:-600px 0 0 -600px;border-radius:50%;
+  background:conic-gradient(from 0deg,
+    transparent 0 5deg, rgba(255,236,186,.18) 7deg 11deg, transparent 13deg 24deg,
+    rgba(255,220,150,.14) 26deg 31deg, transparent 33deg 47deg,
+    rgba(255,236,186,.12) 49deg 53deg, transparent 55deg 360deg);
+  animation:beamSpin 9s linear infinite;will-change:transform
+}
+@keyframes beamSpin{to{transform:rotate(360deg)}}
+.anim-beam .fx-layer::after{
+  content:'';position:absolute;left:50%;top:50%;width:260px;height:260px;margin:-130px 0 0 -130px;border-radius:50%;
+  background:radial-gradient(circle,rgba(255,244,210,.5),rgba(255,200,120,.12) 58%,transparent 72%);
+  animation:beamPulse 2.2s ease-in-out infinite;will-change:transform
+}
+@keyframes beamPulse{0%,100%{transform:scale(.92);opacity:.55}50%{transform:scale(1.12);opacity:1}}
+.anim-beam .roll-card.rolling{animation:cardShake .26s ease-in-out infinite}
+.anim-beam .roll-card.winner{animation:winPop .85s cubic-bezier(.2,1.4,.3,1)}
+.anim-beam .draw-hint{color:rgba(255,240,205,.92)}
+/* 系统要求减少动态效果时，CSS 演出保持静态（不旋转、不上浮） */
+@media (prefers-reduced-motion: reduce){
+  .anim-particle .fx-layer::before,.anim-particle .fx-layer::after,
+  .anim-beam .fx-layer::before,.anim-beam .fx-layer::after{animation:none!important}
+}
 #hsrLayer{position:fixed;inset:0;z-index:320;display:none;background:#000;contain:layout paint}
 #hsrLayer.active{display:block}
 /* 绝对定位 + margin:auto 居中：盒子尺寸确定，不会因为视频元数据未到而塌陷成 0 高；
