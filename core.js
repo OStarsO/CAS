@@ -362,6 +362,25 @@
     return hsrVideoFor(s);
   }
 
+  /* 需要视频资源的动画（其余是纯 CSS 演出，不吃解码 / 带宽） */
+  var VIDEO_ANIMS = { hsr: 1, genshin: 1 };
+  /* 低配 / 弱网时的 CSS 兜底演出：崩铁→粒子，原神→光束 */
+  function cssFallbackFor(anim) {
+    return anim === 'genshin' ? 'beam' : 'particle';
+  }
+  /* 实际演出选择：
+     - 非视频动画原样返回；
+     - reduce（系统「减少动态效果」）→ 'normal'，完全静态；
+     - lite（低配 / 弱网）→ 对应纯 CSS 演出，避免强制解码 720p30 视频；
+     - 其余保留视频。 */
+  function resolvedAnim(anim, opts) {
+    opts = opts || {};
+    if (!VIDEO_ANIMS[anim]) return anim;
+    if (opts.reduce) return 'normal';
+    if (opts.lite) return cssFallbackFor(anim);
+    return anim;
+  }
+
   api.clamp100 = clamp100;
   api.normalizeStars = normalizeStars;
   api.defaultStars = defaultStars;
@@ -391,6 +410,8 @@
   api.starForName = starForName;
   api.hsrVideoFor = hsrVideoFor;
   api.introKey = introKey;
+  api.cssFallbackFor = cssFallbackFor;
+  api.resolvedAnim = resolvedAnim;
 
   var g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this);
   g.__core__ = api;
