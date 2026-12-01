@@ -251,6 +251,15 @@ eq('原神4星十连', T.introKey('genshin', 4, true), 'fourTen');
 eq('原神3星单抽', T.introKey('genshin', 3, false), 'three');
 eq('原神3星十连共用', T.introKey('genshin', 3, true), 'three');
 eq('原神缺省星级按3星', T.introKey('genshin', 0, false), 'three');
+// 低配/弱网 → 纯 CSS 演出兜底
+eq('CSS 兜底：崩铁→粒子', T.cssFallbackFor('hsr'), 'particle');
+eq('CSS 兜底：原神→光束', T.cssFallbackFor('genshin'), 'beam');
+eq('低配：崩铁降级粒子', T.resolvedAnim('hsr', { lite: true }), 'particle');
+eq('低配：原神降级光束', T.resolvedAnim('genshin', { lite: true }), 'beam');
+eq('正常：崩铁保留视频', T.resolvedAnim('hsr', { lite: false }), 'hsr');
+eq('减少动效：崩铁退到普通', T.resolvedAnim('hsr', { reduce: true, lite: true }), 'normal');
+eq('CSS 动画原样返回', T.resolvedAnim('particle', { lite: true }), 'particle');
+eq('普通动画不受影响', T.resolvedAnim('normal', { lite: true }), 'normal');
 
 console.log('');
 console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
