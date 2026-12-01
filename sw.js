@@ -4,7 +4,7 @@
    - 页面启动成功 postMessage({type:'CONFIRM'}) 才删除旧桶；
    - 新版本起不来时页面 postMessage({type:'ROLLBACK'}) 切回旧桶。
    媒体（mp4/webm）一律不拦截、不预缓存：Range 交给浏览器原生处理。 */
-const BUILD = 'cas-v19';
+const BUILD = 'cas-v20';
 const META_CACHE = 'cas-meta';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './core.js',

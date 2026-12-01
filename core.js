@@ -381,6 +381,26 @@
     return anim;
   }
 
+  /* ---------- 更新包安全校验（纯函数） ---------- */
+  /* 只允许更新这些文件：防止清单里塞入任意路径（../、绝对路径、额外脚本） */
+  var UPD_ALLOW = ['index.html', 'styles.css', 'app.js', 'core.js', 'sw.js', 'manifest.webmanifest', 'icon.svg', 'xlsx.b64.js'];
+  function isSha40(s) { return typeof s === 'string' && /^[0-9a-f]{40}$/.test(s); }
+  function isSha256(s) { return typeof s === 'string' && /^[0-9a-f]{64}$/.test(s); }
+  /* 返回 '' 表示通过，否则返回错误码，调用方据此拒绝整包更新 */
+  function validUpdateManifest(m) {
+    if (!m || typeof m !== 'object') return 'bad-manifest';
+    if (!parseVer(m.version)) return 'bad-version';
+    if (!isSha40(m.commit)) return 'bad-commit';
+    if (!Array.isArray(m.files) || !m.files.length) return 'bad-files';
+    if (!m.sha256 || typeof m.sha256 !== 'object') return 'missing-sha256';
+    for (var i = 0; i < m.files.length; i++) {
+      var f = m.files[i];
+      if (UPD_ALLOW.indexOf(f) < 0) return 'file-not-allowed:' + f;
+      if (!isSha256(m.sha256[f])) return 'missing-sha:' + f;
+    }
+    return '';
+  }
+
   /* ---------- 版本比较 / 每日检测 / 更新决策（纯函数） ---------- */
   function parseVer(v) {
     var m = String(v == null ? '' : v).trim().match(/^v?(\d+)\.(\d+)\.(\d+)/i);
@@ -450,6 +470,10 @@
   api.todayKey = todayKey;
   api.needDailyCheck = needDailyCheck;
   api.updateDecision = updateDecision;
+  api.UPD_ALLOW = UPD_ALLOW;
+  api.isSha40 = isSha40;
+  api.isSha256 = isSha256;
+  api.validUpdateManifest = validUpdateManifest;
 
   var g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this);
   g.__core__ = api;

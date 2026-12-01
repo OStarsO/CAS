@@ -45,6 +45,35 @@
 - **下载通道**：直连 GitHub 或 **加速镜像（jsDelivr）**，弹窗内可临时切换，选择会记住。
 - **应用与回滚**（`http(s)`）：新文件下载到独立 Cache Storage → 通知 SW 切换 → 刷新；
   保留上一版本缓存，页面启动成功后（`confirmBoot`）才清理；若新版本 12 秒内起不来，自动切回上一版本并刷新。
+### 更新包的安全边界（重要）
+
+在线更新会在浏览器里下载并执行 JS，因此按"零信任"处理：
+
+| 防线 | 做法 |
+|---|---|
+| 传输 | 更新地址强制 `https://`（raw.githubusercontent / jsDelivr），拒绝 http |
+| 不可变引用 | `version.json` 带 `commit`（40 位 sha），**所有文件都用 `@<commit>` 下载**，不再用 `@main`；CDN 或 `main` 漂移不会让"清单 ↔ 文件"错配 |
+| 完整性 | `sha256` 覆盖 8 个可更新文件；下载后逐字节 `crypto.subtle.digest('SHA-256')` 比对；**校验通过才写入缓存**，写入用的就是校验过的字节 |
+| 白名单 | 只接受 `index.html / styles.css / app.js / core.js / sw.js / manifest.webmanifest / icon.svg / xlsx.b64.js`；`../`、绝对路径、额外文件一律拒绝整包 |
+| 版本单调 | 包版本必须高于当前版本，重放旧清单/降级包直接忽略 |
+| 失败即拒绝 | 任一文件不匹配：删除本次缓存、**不切换、不刷新**、保留原版本，并在弹窗/控制台/本地记录给出文件名与期望/实际哈希前缀 |
+| 无法校验时 | `crypto.subtle` 不可用则中止更新（`file://` 只下载不执行，也做校验） |
+
+**残留风险（必须知道）**：清单与被校验文件在同一个仓库里，**如果攻击者能改写仓库，他可以同时改文件和哈希**。当前这套能把"CDN 缓存污染 / 中间人替换单个文件 / 分支漂移 / 旧包重放"挡住，但挡不住"整仓被控"。要挡住后者需要**签名清单**：用离线私钥签 `version.json`，公钥硬编码在 `app.js` 里，更新时先验签。需要的话我可以接上（ECDSA P-256 + `tools/sign.js`，私钥你自己保管）。
+
+### 发布新版的正确流程
+
+```bash
+# 1) 改 app.js 的 APP_VERSION 与 version.json 的 version/notes
+node tools/release.js --repo ../_gh/CAS --sync --version 1.2.1 --notes "本次更新说明"
+#    该脚本会：同步文件 → 先提交代码得到 C1 → 用 C1 的 blob 计算 sha256 →
+#    写入 {commit: C1, sha256:{…}} → 再提交 version.json（C2）→ 校验 C1/C2 代码一致
+git -C ../_gh/CAS push origin main
+```
+
+`version.json` 里的 `commit` 指向 C1；C1 与 C2 的**代码文件完全相同**（C2 只多了清单），所以 `@C1` 能取到全部 8 个文件。
+jsDelivr 只用于探测清单；真正的文件下载也用 `@<commit>`，两条通道都可。
+
 - **`file://` 的限制**：浏览器无权改写磁盘文件，只能把新文件逐个下载到下载目录，提示手动替换。
 - 维护者发布新版：改 `app.js` 里的 `APP_VERSION` + `version.json` 的 `version`/`notes`/`files` 并推送即可（两处必须一致，否则用户会一直被提示更新）。
 

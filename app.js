@@ -3968,13 +3968,15 @@
      首开每日一次检查 version.json；按策略（询问 / 自动下载并更新 / 仅下载 / 仅提醒）处理；
      下载到独立 CacheStorage → 通知 SW 切换 → 刷新；启动失败自动回滚上一版本。
      注意：file:// 无法写入自身文件，只提供「下载后手动替换」。 */
-  var APP_VERSION = '1.2.0';
+  var APP_VERSION = '1.2.1';
   var UPD = { owner: 'OStarsO', repo: 'CAS', branch: 'main' };
   var UPD_BASE = {
     direct: 'https://raw.githubusercontent.com/' + UPD.owner + '/' + UPD.repo + '/' + UPD.branch + '/',
     jsdelivr: 'https://cdn.jsdelivr.net/gh/' + UPD.owner + '/' + UPD.repo + '@' + UPD.branch + '/'
   };
-  var UPD_FILES = ['index.html', 'styles.css', 'app.js', 'core.js', 'sw.js', 'manifest.webmanifest', 'icon.svg', 'xlsx.b64.js', 'version.json'];
+  /* 参与更新的文件（白名单，与 core.UPD_ALLOW 一致）。
+     version.json 是清单本身，无法自校验，故不列入；它的可信度由 https + commit 固定 + 复核 schema 保证。 */
+  var UPD_FILES = ['index.html', 'styles.css', 'app.js', 'core.js', 'sw.js', 'manifest.webmanifest', 'icon.svg', 'xlsx.b64.js'];
   var UPD_META_KEY = 'cas_upd_meta_v1';
   var UPD_PEND_KEY = 'cas_upd_pending_v1';
   var updInfo = null;
@@ -4136,7 +4138,7 @@
       setVerChip('idle');
       var attempts = (e && e.attempts) || [];
       /* 离线 + 自动检查：静默跳过，不写当日记录，联网后再试 */
-      if (!opt.manual && navigator.onLine === false) {
+      if (!opt.manual && (navigator.onLine === false || location.protocol === 'file:')) {
         updStatus(L === 'en' ? 'Offline — will retry when back online' : '当前离线，联网后会自动重试');
         return 'offline';
       }
@@ -4188,57 +4190,135 @@
     setUpdState('available', { version: info.version, notes: info.notes, meta: metaLine, auto: true });
     return runUpdate(info, dec === 'auto-update' ? 'apply' : 'download');
   }
+  /* ---- 更新包安全：https + 固定 commit + 逐文件 SHA-256 ---- */
+  function updFileBase(channel, sha) {
+    return channel === 'jsdelivr'
+      ? 'https://cdn.jsdelivr.net/gh/' + UPD.owner + '/' + UPD.repo + '@' + sha + '/'
+      : 'https://raw.githubusercontent.com/' + UPD.owner + '/' + UPD.repo + '/' + sha + '/';
+  }
+  async function sha256Hex(buf) {
+    var d = await window.crypto.subtle.digest('SHA-256', buf);
+    var b = new Uint8Array(d), s = '';
+    for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16);
+    return s;
+  }
+  /* 统一的失败出口：写本地记录（可诊断）+ console.error + 弹窗，绝不自动刷新 */
+  function updFail(msg, detail) {
+    var meta = updMeta();
+    meta.lastFailure = { at: Date.now(), msg: msg, detail: detail || '', version: APP_VERSION };
+    setUpdMeta(meta);
+    try { console.error('[update] ' + msg + (detail ? '\n' + detail : '')); } catch (e) { }
+    updStatus(msg);
+    setUpdState('failed', { error: msg + (detail ? '\n' + detail : '') });
+  }
   async function runUpdate(info, mode) {
     if (updBusy) return 'busy';
-    updBusy = true;
-    var L = lang(), files = (info.files && info.files.length ? info.files : UPD_FILES), total = files.length;
+    var L = lang();
+    /* 先校验清单自身：版本号 / commit 必须是 40 位 sha / 文件白名单 / 每个文件都有 sha256 */
+    var badM = __core__.validUpdateManifest(info);
+    if (badM) {
+      updFail(L === 'en' ? 'Update manifest rejected (' + badM + ') — nothing was changed.' : '版本清单未通过校验（' + badM + '），已停止更新，未做任何改动。');
+      return 'bad-manifest';
+    }
+    /* 目标版本必须高于当前版本：防止"降级包/重放旧清单"被应用 */
+    if (__core__.cmpVersion(info.version, APP_VERSION) <= 0) {
+      updFail(L === 'en' ? 'This package is not newer than the running version — ignored.' : '该更新包不高于当前版本，已忽略（不做任何改动）。');
+      return 'stale';
+    }
+    var hasSubtle = !!(window.crypto && window.crypto.subtle && window.crypto.subtle.digest);
     var isFile = location.protocol === 'file:';
+    if (!hasSubtle && !isFile) {
+      updFail(L === 'en' ? 'Cannot verify integrity here (crypto.subtle unavailable) — update aborted.' : '当前环境无法做完整性校验（crypto.subtle 不可用），已中止更新。');
+      return 'no-subtle';
+    }
+    updBusy = true;
+    var files = info.files, total = files.length;
+    var channel = (state.settings.update || {}).channel || 'direct';
+    /* 关键：用清单里的 commit 固定引用，@main / main 的漂移不会让文件与哈希错配 */
+    var base = updFileBase(channel, info.commit);
     setUpdState('working', { version: info.version, notes: info.notes });
+    var UI = {
+      dl: function (i, f) { setUpdProgress(i, total, (L === 'en' ? 'Downloading & verifying ' : '下载并校验 ') + (i + 1) + '/' + total + ' · ' + f); }
+    };
     try {
+      /* file://：浏览器不能改写磁盘文件，只下载；即便如此也逐字节校验 */
       if (isFile) {
-        /* 本地打开时浏览器无权改写磁盘文件：逐个下载到下载目录，由用户替换 */
+        var bufs = [], badF = [];
         for (var i = 0; i < total; i++) {
-          setUpdProgress(i, total, (L === 'en' ? 'Downloading ' : '下载中 ') + (i + 1) + '/' + total + ' · ' + files[i]);
-          var r0 = await fetch(updBase() + files[i] + '?ts=' + Date.now(), { cache: 'no-store' });
-          if (!r0.ok) throw new Error('HTTP ' + r0.status + ' ' + files[i]);
-          var b = await r0.blob();
-          var url = URL.createObjectURL(b);
+          var f0 = files[i];
+          UI.dl(i, f0);
+          var r0 = await fetch(base + f0 + '?ts=' + Date.now(), { cache: 'no-store' });
+          if (!r0.ok) throw new Error('HTTP ' + r0.status + ' ' + f0);
+          var b0 = await r0.arrayBuffer();
+          if (hasSubtle) {
+            var h0 = await sha256Hex(b0);
+            if (h0 !== info.sha256[f0]) { badF.push({ file: f0, want: info.sha256[f0], got: h0 }); continue; }
+          }
+          bufs.push({ name: f0, buf: b0 });
+        }
+        if (badF.length) {
+          updBusy = false;
+          updFail(
+            L === 'en' ? 'Integrity check failed — files were NOT saved.' : '完整性校验失败：文件未保存，当前版本未受影响。',
+            badF.map(function (x) { return x.file + '  expected ' + x.want.slice(0, 16) + '…  got ' + x.got.slice(0, 16) + '…'; }).join('\n')
+          );
+          return 'integrity';
+        }
+        for (var d2 = 0; d2 < bufs.length; d2++) {
+          var blob = new Blob([bufs[d2].buf], { type: 'application/octet-stream' });
+          var url = URL.createObjectURL(blob);
           var a = document.createElement('a');
-          a.href = url; a.download = files[i];
+          a.href = url; a.download = bufs[d2].name;
           document.body.appendChild(a); a.click(); a.remove();
           setTimeout(function (u) { return function () { URL.revokeObjectURL(u); }; }(url), 5000);
           await wait(200);
         }
-        setUpdProgress(total, total, L === 'en' ? 'Downloaded — replace the files in the project folder' : '已下载：请把文件替换到项目目录后刷新');
-        updStatus(L === 'en' ? 'Downloaded, manual replace required (file://)' : '已下载，本地打开需手动替换文件');
-        toast(L === 'en' ? 'Downloaded — replace files manually' : '已下载，请手动替换项目文件', 'ok');
         updBusy = false;
+        updStatus(L === 'en' ? 'Verified & downloaded — replace the files in the project folder' : '校验通过并已下载：请把文件替换到项目目录后刷新');
         setUpdState('done', { version: info.version });
+        toast(L === 'en' ? 'Verified — replace files manually' : '校验通过，请手动替换项目文件', 'ok');
         return 'file-download';
       }
       if (!('caches' in window)) throw new Error('CacheStorage unavailable');
       var cacheName = 'cas-app-' + info.version;
       var cache = await caches.open(cacheName);
+      var bad = [];
       for (var k = 0; k < total; k++) {
         var f = files[k];
-        setUpdProgress(k, total, (L === 'en' ? 'Downloading ' : '下载中 ') + (k + 1) + '/' + total + ' · ' + f);
-        var res = await fetch(updBase() + f + '?ts=' + Date.now(), { cache: 'no-store' });
+        UI.dl(k, f);
+        var res = await fetch(base + f + '?ts=' + Date.now(), { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + f);
-        await cache.put(new Request(new URL(f, location.href).href), res.clone());
+        var buf = await res.arrayBuffer();
+        var got = await sha256Hex(buf);
+        if (got !== info.sha256[f]) { bad.push({ file: f, want: info.sha256[f], got: got }); continue; }
+        /* 用校验过的字节写入缓存，避免"校验 A 却缓存 B"的时序差 */
+        await cache.put(new Request(new URL(f, location.href).href), new Response(buf, {
+          headers: { 'Content-Type': res.headers.get('Content-Type') || 'application/octet-stream' }
+        }));
       }
-      setUpdProgress(total, total, L === 'en' ? 'Download complete' : '下载完成');
-      try { localStorage.setItem(UPD_PEND_KEY, JSON.stringify({ from: APP_VERSION, to: info.version, at: Date.now() })); } catch (e) { }
+      if (bad.length) {
+        try { await caches.delete(cacheName); } catch (e1) { }
+        updBusy = false;
+        updFail(
+          L === 'en' ? 'Integrity check failed — update discarded, current version kept (no switch, no reload).' : '完整性校验失败：已丢弃本次更新并保留当前版本（未切换缓存、未自动刷新）。',
+          bad.map(function (x) { return x.file + '  expected ' + x.want.slice(0, 16) + '…  got ' + x.got.slice(0, 16) + '…'; }).join('\n')
+        );
+        return 'integrity';
+      }
+      setUpdProgress(total, total, L === 'en' ? 'All files verified' : '全部文件校验通过');
+      try { localStorage.setItem(UPD_PEND_KEY, JSON.stringify({ from: APP_VERSION, to: info.version, commit: info.commit, at: Date.now() })); } catch (e) { }
       if (mode === 'download') {
         updBusy = false;
-        updStatus((L === 'en' ? 'v' : '已下载 v') + info.version + (L === 'en' ? ' — applied on next launch' : '，下次启动自动应用'));
-        toast(L === 'en' ? 'Downloaded — applied on next launch' : '已下载，下次启动自动应用', 'ok');
+        updStatus((L === 'en' ? 'v' : '已校验并下载 v') + info.version + (L === 'en' ? ' — applied on next launch' : '，下次启动自动应用'));
+        toast(L === 'en' ? 'Verified & downloaded — applied on next launch' : '已校验并下载，下次启动自动应用', 'ok');
         setUpdState('done', { version: info.version });
         return 'downloaded';
       }
       var ack = await swPost({ type: 'SWITCH', name: cacheName, version: info.version });
       if (!ack || !ack.ok) throw new Error('Service Worker switch failed');
-      updStatus(L === 'en' ? 'Updating — reloading…' : '更新完成，正在刷新…');
-      toast(L === 'en' ? 'Updated — reloading…' : '更新完成，正在刷新…', 'ok');
+      var meta2 = updMeta(); meta2.lastApplied = info.version; meta2.lastAppliedAt = Date.now(); setUpdMeta(meta2);
+      updStatus(L === 'en' ? 'Verified — reloading…' : '校验通过，正在刷新…');
+      toast(L === 'en' ? 'Update verified — reloading…' : '更新已校验，正在刷新…', 'ok');
       setTimeout(function () { location.reload(); }, 350);
       return 'applied';
     } catch (e) {
@@ -4246,7 +4326,7 @@
       setUpdProgress(0, 0, '');
       var failMsg = L === 'en' ? 'Update failed — the previous version is kept.' : '更新失败，已保留原版本，可稍后重试。';
       rollbackUpdate(failMsg);
-      setUpdState('failed', { error: failMsg + (L === 'en' ? '' : '（' + ((e && e.message) || '') + '）'), allowChannel: true });
+      setUpdState('failed', { error: failMsg + '\n' + ((e && e.message) || ''), allowChannel: true });
       return 'error';
     }
   }

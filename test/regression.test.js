@@ -260,7 +260,102 @@ eq('正常：崩铁保留视频', T.resolvedAnim('hsr', { lite: false }), 'hsr')
 eq('减少动效：崩铁退到普通', T.resolvedAnim('hsr', { reduce: true, lite: true }), 'normal');
 eq('CSS 动画原样返回', T.resolvedAnim('particle', { lite: true }), 'particle');
 eq('普通动画不受影响', T.resolvedAnim('normal', { lite: true }), 'normal');
+// 版本比较 / 每日检测 / 更新决策
+eq('版本比较：更大', T.cmpVersion('1.3.0', '1.2.9'), 1);
+eq('版本比较：相同（含 v 前缀）', T.cmpVersion('v1.2.0', '1.2.0'), 0);
+eq('版本比较：更小', T.cmpVersion('1.2.0', '1.10.0'), -1);
+eq('版本比较：非法按相同', T.cmpVersion('abc', '1.2.0'), 0);
+eq('日期键补零', T.todayKey(new Date(2026, 0, 5)), '2026-01-05');
+eq('同日不重复检测', T.needDailyCheck('2026-12-01', '2026-12-01'), false);
+eq('跨日需要检测', T.needDailyCheck('2026-11-30', '2026-12-01'), true);
+eq('决策：已最新', T.updateDecision('1.2.0', '1.2.0', {}), 'none');
+eq('决策：询问', T.updateDecision('1.3.0', '1.2.0', { strategy: 'ask' }), 'prompt');
+eq('决策：自动更新', T.updateDecision('1.3.0', '1.2.0', { strategy: 'auto-update' }), 'auto-update');
+eq('决策：自动下载', T.updateDecision('1.3.0', '1.2.0', { strategy: 'auto-download' }), 'auto-download');
+eq('决策：仅提醒', T.updateDecision('1.3.0', '1.2.0', { strategy: 'notify' }), 'notify');
+eq('决策：跳过当前版本', T.updateDecision('1.3.0', '1.2.0', { strategy: 'auto-update', skipped: ['1.3.0'] }), 'skipped');
+// 更新包清单校验（sha256 + 固定 commit + 文件白名单）
+eq('清单校验：合法', T.validUpdateManifest({ version: '1.2.1', commit: 'a'.repeat(40), files: ['app.js'], sha256: { 'app.js': 'b'.repeat(64) } }), '');
+eq('清单校验：commit 是分支名', T.validUpdateManifest({ version: '1.2.1', commit: 'main', files: ['app.js'], sha256: { 'app.js': 'b'.repeat(64) } }), 'bad-commit');
+eq('清单校验：路径越权', T.validUpdateManifest({ version: '1.2.1', commit: 'a'.repeat(40), files: ['../evil.js'], sha256: { '../evil.js': 'b'.repeat(64) } }), 'file-not-allowed:../evil.js');
+eq('清单校验：缺少哈希', T.validUpdateManifest({ version: '1.2.1', commit: 'a'.repeat(40), files: ['app.js'], sha256: {} }), 'missing-sha:app.js');
+eq('清单校验：哈希长度不对', T.validUpdateManifest({ version: '1.2.1', commit: 'a'.repeat(40), files: ['app.js'], sha256: { 'app.js': 'xyz' } }), 'missing-sha:app.js');
+eq('清单校验：版本号非法', T.validUpdateManifest({ version: 'latest', commit: 'a'.repeat(40), files: ['app.js'], sha256: { 'app.js': 'b'.repeat(64) } }), 'bad-version');
+eq('清单校验：空清单', T.validUpdateManifest(null), 'bad-manifest');
 
-console.log('');
-console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
-process.exit(fail ? 1 : 0);
+/* ---------- sw.js 的版本切换协议（用内存版 caches 跑一遍） ---------- */
+(function testSW() {
+  var fs = require('fs'), vm = require('vm'), path = require('path');
+  var src = fs.readFileSync(path.join(__dirname, '..', 'sw.js'), 'utf8');
+  var stores = new Map();
+  var api = {
+    async open(name) {
+      if (!stores.has(name)) stores.set(name, new Map());
+      var m = stores.get(name);
+      return {
+        async match(k) { return m.get(typeof k === 'string' ? k : k.url) || null; },
+        async put(k, v) { m.set(typeof k === 'string' ? k : k.url, v); },
+        async addAll() { },
+        async delete(k) { return m.delete(typeof k === 'string' ? k : k.url); }
+      };
+    },
+    async keys() { return Array.from(stores.keys()); },
+    async has(n) { return stores.has(n); },
+    async delete(n) { return stores.delete(n); }
+  };
+  function Res(body) { this._b = body; }
+  Res.prototype.json = async function () { return JSON.parse(this._b); };
+  var handlers = {};
+  var self = {
+    location: new URL('https://example.test/'),
+    addEventListener(t, fn) { handlers[t] = fn; },
+    async skipWaiting() { }, clients: { async claim() { } }
+  };
+  var ctx = {
+    caches: api, self: self, Response: Res, URL: URL, console: console,
+    Request: function (u) { this.url = String(u); },
+    fetch: async function () { return { ok: true }; },
+    setTimeout: setTimeout
+  };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+
+  function fire(data) {
+    return new Promise(function (resolve) {
+      var got = null;
+      var ev = {
+        data: data,
+        ports: [{ postMessage: function (m) { got = m; } }],
+        waitUntil: function (p) { p.then(function () { setTimeout(function () { resolve(got); }, 20); }); }
+      };
+      handlers.message(ev);
+    });
+  }
+  (async function () {
+    handlers.install({ waitUntil: function (p) { return p; } });
+    await new Promise(function (r) { setTimeout(r, 40); });
+    var st = await fire({ type: 'STATUS' });
+    eq('SW 初始 active', !!st.active, true);
+    var base = st.active;
+    await fire({ type: 'SWITCH', name: 'cas-app-9.9.9', version: '9.9.9' });
+    st = await fire({ type: 'STATUS' });
+    eq('SW 切换后 active', st.active, 'cas-app-9.9.9');
+    eq('SW 保留上一版本', st.prev, base);
+    await fire({ type: 'CONFIRM', version: '9.9.9' });
+    st = await fire({ type: 'STATUS' });
+    eq('SW 确认后清空 prev', st.prev || '', '');
+    eq('SW 确认后删除旧缓存', await api.has(base), false);
+    await fire({ type: 'SWITCH', name: 'cas-app-9.9.10', version: '9.9.10' });
+    var rb = await fire({ type: 'ROLLBACK' });
+    eq('SW 回滚回执', !!(rb && rb.ok), true);
+    st = await fire({ type: 'STATUS' });
+    eq('SW 回滚到上一版本', st.active, 'cas-app-9.9.9');
+    done();
+  })().catch(function (e) { console.log('SW 测试异常：' + e.message); process.exit(1); });
+})();
+
+function done() {
+  console.log('');
+  console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
+  process.exit(fail ? 1 : 0);
+}
