@@ -75,12 +75,18 @@
     5: 'rgba(255,215,0,.55)', 4: 'rgba(199,125,255,.5)', 3: 'rgba(110,231,255,.45)',
     2: 'rgba(138,255,193,.4)', 1: 'rgba(154,165,196,.3)'
   };
-  /* 抽卡动画：普通（本地卡牌演出）/ 崩铁 / 原神（各自的本地视频开场） */
+  /* 抽卡动画：
+     🎬 普通 / 🫧 粒子 / 🔆 光束 —— 纯 CSS 演出，零资源、零解码；
+     🌌 崩铁 / ✨ 原神 —— 本地视频开场（低配/弱网自动改用上面的 CSS 演出） */
   var ANIMS = {
     normal: { zh: '🎬 普通', en: '🎬 Normal' },
+    particle: { zh: '🫧 粒子', en: '🫧 Particles' },
+    beam: { zh: '🔆 光束', en: '🔆 Beams' },
     hsr: { zh: '🌌 崩铁', en: '🌌 HSR' },
     genshin: { zh: '✨ 原神', en: '✨ Genshin' }
   };
+  /* 需要视频资源的动画 */
+  var VIDEO_ANIMS = { hsr: 1, genshin: 1 };
   /* 名称→星效映射表（集中配置，便于增删）：
      命中的名称固定展示对应星级效果（卡面/音效/历史一致），未命中名称使用抽取到的默认星级。
      用法：'张三': 5 表示张三无论实际抽到几星都按 5★ 演出与记录。不需要的条目直接删除即可。 */
@@ -2343,7 +2349,7 @@
   var busy = false;
   var tenOpenedAt = 0;
 
-  function animClass() { return 'anim-' + state.settings.animation; }
+  function animClass() { return 'anim-' + currentAnim(); }
 
   /* 名称→星效映射：命中映射表的名称按配置星级演出与记录，未命中保持抽到的星级 */
   function applyNameStar(name, rolled) { return __core__.starForName(NAME_STAR_FX, name, rolled); }
@@ -2467,7 +2473,7 @@
         document.body.classList.remove('hsr-playing');
         hsrStats.on = false;
         hsrPlaying = false;
-        if (!ok) warnAnimFallback();
+        if (!ok) { if (location.protocol !== 'file:') hsrNetSlow = true; warnAnimFallback(); }
         applyAnimBg();   /* 开场结束：原神背景视频恢复 */
         resolve(ok);
       }
@@ -2605,10 +2611,23 @@
   function seatFxLite() {
     return prefersReduce() || LOW_END || document.body.classList.contains('low-spec');
   }
-  /* 开场视频的降级条件：只尊重系统「减少动态效果」。
-     低配设备（≤4GB 内存 / ≤4 核）仍然要播抽卡动画 —— 之前跟着 seatFxLite 一起跳过，
-      classrooms 里的笔记本大多命中这个门槛，表现就是"动画根本不出来"。 */
-  function introLite() { return prefersReduce(); }
+  /* 开场视频的降级条件：系统「减少动态效果」或低配设备（≤4GB 内存 / ≤4 核）。
+     命中时不播视频，改走纯 CSS 演出（粒子 / 光束），避免强制解码 720p30；
+     弱网（视频超时过）同样走 CSS，见 hsrNetSlow。 */
+  var hsrNetSlow = false;
+  var introLiteForce = null;   /* 测试/排障用：null 自动，true 强制省流，false 强制走视频 */
+  function introLite() {
+    if (introLiteForce !== null) return introLiteForce;
+    return prefersReduce() || LOW_END || hsrNetSlow;
+  }
+  /* 实际演出：视频动画在低配/弱网下降级为 CSS；系统减少动效时退到最静的普通演出 */
+  function currentAnim() {
+    return __core__.resolvedAnim(state.settings.animation, {
+      lite: introLite(),
+      reduce: prefersReduce()
+    });
+  }
+  function isVideoAnim() { return !!VIDEO_ANIMS[state.settings.animation]; }
   function seatElByCell(cell) {
     return document.querySelector('#seatBody .seat[data-seat="' + cell + '"]');
   }
@@ -2832,7 +2851,7 @@
         : (src === 'seat' ? (lang() === 'en' ? 'Drawing a seat…' : '正在抽取座位…') : (lang() === 'en' ? 'Drawing…' : '正在抽选…')));
     /* 视频开场动画（崩铁 / 原神）：先播本地视频，播放失败/被跳过则回退普通滚动演出 */
     var hsrPlayed = false;
-    if (state.settings.animation !== 'normal') {
+    if (isVideoAnim() && !introLite()) {
       if (ov) ov.classList.add('hsr-intro');
       hsrPlayed = await playIntro(state.settings.animation, star, false, pityNotice);
       if (ov) ov.classList.remove('hsr-intro');
@@ -3136,7 +3155,7 @@
       return;
     }
     /* 视频开场：十连按最高星级选片（原神还区分单抽/十连素材），失败/跳过直接开卡堆 */
-    if (state.settings.animation !== 'normal') {
+    if (isVideoAnim() && !introLite()) {
       var bestStarTen = 0;
       results.forEach(function (r) { if (r.star > bestStarTen) bestStarTen = r.star; });
       await playIntro(state.settings.animation, bestStarTen, true, pityNotice);
@@ -6825,12 +6844,14 @@
       }
       drawSingle('seat');
     });
-    document.addEventListener('fullscreenchange', function () {
-      if (!document.fullscreenElement && !document.webkitFullscreenElement) document.body.classList.remove('projecting');
-    });
-    document.addEventListener('webkitfullscreenchange', function () {
-      if (!document.fullscreenElement && !document.webkitFullscreenElement) document.body.classList.remove('projecting');
-    });
+    /* 退出全屏（含按 Esc）统一走 exitProject：它会把投屏前的座位缩放恢复回去。
+       之前只 remove('projecting')，缩放停在投屏时的放大值，退出后座位图是错的。 */
+    function onFullscreenExit() {
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      if (document.body.classList.contains('projecting')) exitProject();
+    }
+    document.addEventListener('fullscreenchange', onFullscreenExit);
+    document.addEventListener('webkitfullscreenchange', onFullscreenExit);
     var dmRange = $('#drawModeRange');
     if (dmRange) dmRange.addEventListener('input', function () {
       var v = Math.max(0, Math.min(DRAW_MODES.length - 1, Math.round(Number(dmRange.value) || 0)));
@@ -8124,6 +8145,8 @@
         return;
       }
       if (k === 'Escape') {
+        /* 投屏中按 Esc（未能触发全屏事件时）也要恢复缩放 */
+        if (document.body.classList.contains('projecting')) { e.preventDefault(); exitProject(); return; }
         if (anyLayerOpen()) { e.preventDefault(); closeTop(); return; }
         if (skipWaiters.length) { doSkip(); return; }
         return;
@@ -8527,6 +8550,8 @@
   C.Sfx = Sfx; C.Speech = Speech; C.ANIMS = ANIMS; C.animName = animName;
   C.NAME_STAR_FX = NAME_STAR_FX; C.ANIM_VIDEOS = ANIM_VIDEOS; C.ANIM_BG = ANIM_BG; C.applyNameStar = applyNameStar;
   C.hsrTier = hsrTier; C.playIntro = playIntro; C.applyAnimBg = applyAnimBg;
+  C.setIntroLite = function (v) { introLiteForce = (v === null || v === undefined) ? null : !!v; };
+  C.introLite = introLite;
   C.ANIM_RES = ANIM_RES; C.checkAnimRes = checkAnimRes; C.downloadAnimRes = downloadAnimRes;
   C.loadSheetJS = loadSheetJS; C.sheetNamesOf = sheetNamesOf; C.sheetToText = sheetToText; C.fillSheetSelect = fillSheetSelect; C.readFileText = readFileText;
   C.applyPoints = applyPoints; C.exportPoints = exportPoints; C.recountPoints = recountPoints;
