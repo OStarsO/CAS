@@ -76,6 +76,8 @@
             <div class="anim-menu" id="animMenu">
               <button type="button" data-anim="hsr" data-zh="🌌 崩铁" data-en="🌌 HSR">🌌 崩铁</button>
               <button type="button" data-anim="genshin" data-zh="✨ 原神" data-en="✨ Genshin">✨ 原神</button>
+              <button type="button" data-anim="particle" data-zh="🫧 粒子" data-en="🫧 Particles">🫧 粒子</button>
+              <button type="button" data-anim="beam" data-zh="🔆 光束" data-en="🔆 Beams">🔆 光束</button>
               <button type="button" data-anim="normal" data-zh="🎬 普通" data-en="🎬 Normal">🎬 普通</button>
             </div>
           </div>
@@ -800,11 +802,6 @@
 <script src="core.js"></script>
 <script src="app.js"></script>
 <!-- 功能域模块：在 app.js 填充 __CAS__ 命名空间后加载，挂载各自域的能力（普通 script，无构建） -->
-<script src="seat.js"></script>
-<script src="draw.js"></script>
-<script src="points.js"></script>
-<script src="importer.js"></script>
-
 <!-- xlsx.b64.js 不再静态引入：app.js 在首次导入/导出 Excel 时动态加载，避免首屏被 1.17 MB 载荷拖慢 -->
 </body>
 </html>
