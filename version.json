@@ -1,7 +1,8 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
+  "commit": "dbc9d42d8e6a77ecc5c019ee53c89dbcc72a78c3",
   "date": "2026-12-01",
-  "notes": "新增：五种抽卡动画（崩铁/原神/粒子/光束/普通）、低配与弱网的纯 CSS 降级、投屏 Esc 缩放修复、版本检测与在线更新。",
+  "notes": "安全更新：更新包固定 commit + SHA-256 全量校验；新增五种抽卡动画与低配 CSS 降级；投屏 Esc 恢复缩放；补充素材授权声明。",
   "files": [
     "index.html",
     "styles.css",
@@ -10,7 +11,16 @@
     "sw.js",
     "manifest.webmanifest",
     "icon.svg",
-    "xlsx.b64.js",
-    "version.json"
-  ]
+    "xlsx.b64.js"
+  ],
+  "sha256": {
+    "index.html": "4e5da88b8edbf145d6f7730ddbfa91555871da937945c1fd08f82c05dec00a2b",
+    "styles.css": "6df293a92f6917688e207d367bb93691a2bf00699d3bc076caa1ededed89dc13",
+    "app.js": "2928defacee58b5d6016932d5f78e5bef097e2f1384f3a5caa692f4e7f77ee23",
+    "core.js": "165e76b068abe2669cd1d2d4754bee45e965800acdb31918924456d3dadc1ac5",
+    "sw.js": "53d761a46f6c453a82baf9f33388daa323444d9b38eccb3072d9e309233452ed",
+    "manifest.webmanifest": "8618b9985d71f48a196f181543f4f6c2870b453aca003c6bf751cfa1ead502d5",
+    "icon.svg": "faee68d2ac95461449625bd12e1ce4b90b6528db4e963d92200605aae8a9ba21",
+    "xlsx.b64.js": "5097ec99f72f29a60933adacdf2fc16df087ed14bd93976d98b05d470d7bcc54"
+  }
 }
