@@ -1,0 +1,14 @@
+# 开发期历史快照（需要保留就别提交，删掉即可）
+backup/
+
+# WorkBuddy 本地项目数据
+.workbuddy/
+
+# 临时文件
+_*.html
+_*.png
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+node_modules/
