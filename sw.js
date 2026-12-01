@@ -1,8 +1,7 @@
 /* sw.js — 离线缓存（P1）。file:// 下不会注册，HTTP(S) 首次访问后可用。 */
-const CACHE = 'cas-v16';
+const CACHE = 'cas-v18';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './core.js',
-  './seat.js', './draw.js', './points.js', './importer.js',
   './manifest.webmanifest', './icon.svg'
 ];
 /* 动画视频（约 20MB）不参与预缓存：
