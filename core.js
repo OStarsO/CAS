@@ -381,6 +381,39 @@
     return anim;
   }
 
+  /* ---------- 版本比较 / 每日检测 / 更新决策（纯函数） ---------- */
+  function parseVer(v) {
+    var m = String(v == null ? '' : v).trim().match(/^v?(\d+)\.(\d+)\.(\d+)/i);
+    if (!m) return null;
+    return [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0];
+  }
+  /* 返回 1 / 0 / -1；任一侧非法按 0（视为相同，避免误更新） */
+  function cmpVersion(a, b) {
+    var x = parseVer(a), y = parseVer(b);
+    if (!x || !y) return 0;
+    for (var i = 0; i < 3; i++) {
+      if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1;
+    }
+    return 0;
+  }
+  function todayKey(d) {
+    d = d || new Date();
+    var m = d.getMonth() + 1, day = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' + m : m) + '-' + (day < 10 ? '0' + day : day);
+  }
+  function needDailyCheck(last, today) { return String(last || '') !== String(today || ''); }
+  /* 决策：none(已最新) / skipped(被跳过) / prompt(询问) / auto-update / auto-download / notify */
+  function updateDecision(remote, local, opts) {
+    opts = opts || {};
+    if (cmpVersion(remote, local) <= 0) return 'none';
+    if ((opts.skipped || []).indexOf(String(remote)) >= 0) return 'skipped';
+    var s = opts.strategy || 'ask';
+    if (s === 'auto-update') return 'auto-update';
+    if (s === 'auto-download') return 'auto-download';
+    if (s === 'notify') return 'notify';
+    return 'prompt';
+  }
+
   api.clamp100 = clamp100;
   api.normalizeStars = normalizeStars;
   api.defaultStars = defaultStars;
@@ -412,6 +445,11 @@
   api.introKey = introKey;
   api.cssFallbackFor = cssFallbackFor;
   api.resolvedAnim = resolvedAnim;
+  api.parseVer = parseVer;
+  api.cmpVersion = cmpVersion;
+  api.todayKey = todayKey;
+  api.needDailyCheck = needDailyCheck;
+  api.updateDecision = updateDecision;
 
   var g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this);
   g.__core__ = api;

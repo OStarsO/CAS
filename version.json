@@ -1,0 +1,16 @@
+{
+  "version": "1.2.0",
+  "date": "2026-12-01",
+  "notes": "新增：五种抽卡动画（崩铁/原神/粒子/光束/普通）、低配与弱网的纯 CSS 降级、投屏 Esc 缩放修复、版本检测与在线更新。",
+  "files": [
+    "index.html",
+    "styles.css",
+    "app.js",
+    "core.js",
+    "sw.js",
+    "manifest.webmanifest",
+    "icon.svg",
+    "xlsx.b64.js",
+    "version.json"
+  ]
+}

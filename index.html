@@ -49,6 +49,9 @@
         <div class="stat-div"></div>
         <div class="stat"><b id="statLeft">0</b><span id="lblLeft" data-zh="剩余" data-en="Left">剩余</span></div>
       </div>
+      <button class="ver-chip" id="verChip" title="检查更新 / Check for updates">
+        <span id="verChipText">v1.2.0</span><i class="ver-dot" id="verChipDot" hidden></i>
+      </button>
       <button class="icon-btn" id="soundBtn" data-zh-title="音效开关" data-en-title="Toggle sound" title="音效开关">🔊</button>
       <button class="icon-btn" id="themeToggle" data-zh-title="切换背景" data-en-title="Toggle background" title="切换背景">🌙</button>
       <button class="icon-btn" id="exportBtn" data-zh-title="导出 / 备份 / 分享" data-en-title="Export / backup / share" title="导出 / 备份 / 分享">📤</button>
@@ -253,6 +256,41 @@
 <!-- 动画专属页面背景（原神模式）：本地 bg 视频循环铺底，低配自动跳过 -->
 <div class="bg-layer" id="bgLayer" aria-hidden="true">
   <video id="bgVideo" muted loop playsinline preload="none"></video>
+</div>
+
+<div class="modal" id="updateModal" role="dialog" aria-modal="true" aria-labelledby="updTitle" aria-hidden="true">
+  <div class="modal-card glass">
+    <div class="modal-head">
+      <h3 id="updTitle" data-zh="检查更新" data-en="Check for updates">检查更新</h3>
+      <button class="close" data-close>✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="upd-spin" id="updSpin" hidden><i></i><span data-zh="正在检查更新…" data-en="Checking for updates…">正在检查更新…</span></div>
+      <div id="updVerdict">
+        <p class="set-desc"><b id="updVerLine"></b></p>
+        <p class="set-desc" id="updNotes"></p>
+        <p class="set-desc" id="updMetaLine"></p>
+      </div>
+      <p class="set-desc" id="updError" hidden></p>
+      <div id="updChannelWrap">
+        <p class="set-desc" data-zh="下载通道：国内网络可切换加速镜像，速度更快；也可以先用直连试试。" data-en="Download channel: pick the CDN mirror if GitHub is slow in your network.">下载通道：国内网络可切换加速镜像，速度更快；也可以先用直连试试。</p>
+        <div class="seg" id="updChannelSeg">
+          <button type="button" data-ch="direct" data-zh="直连 GitHub" data-en="Direct">直连 GitHub</button>
+          <button type="button" data-ch="jsdelivr" data-zh="加速镜像" data-en="CDN mirror">加速镜像</button>
+        </div>
+      </div>
+      <p class="set-desc" id="updProgress"></p>
+      <div class="upd-bar" id="updBarWrap" hidden><i id="updBar"></i></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="primary" id="updApply" data-zh="自动下载并更新" data-en="Download &amp; update">自动下载并更新</button>
+      <button type="button" id="updDownload" data-zh="仅下载" data-en="Download only">仅下载</button>
+      <button type="button" id="updNotify" data-zh="仅提醒" data-en="Remind me only">仅提醒</button>
+      <button type="button" id="updSkip" data-zh="跳过此版本" data-en="Skip this version">跳过此版本</button>
+      <button type="button" id="updRetry" data-zh="重新检查" data-en="Check again">重新检查</button>
+      <button type="button" id="updClose" data-zh="关闭" data-en="Close">关闭</button>
+    </div>
+  </div>
 </div>
 
 <!-- 崩铁抽卡动画视频层：资源在 assets/ 本地播放，缺失/失败由 app.js 自动回退普通动画 -->
@@ -479,6 +517,30 @@
                     <button type="button" id="resDownloadBtn" data-zh="下载资源" data-en="Download assets">下载资源</button>
                   </div>
                   <p class="set-desc" id="resStatus"></p>
+                </section>
+
+          <section class="set-sec">
+                  <h4 data-zh="版本与更新" data-en="VERSION &amp; UPDATES">版本与更新</h4>
+                  <p class="set-desc"><span data-zh="当前版本" data-en="Current version">当前版本</span> <b id="verNow">—</b><span id="verLast"></span></p>
+                  <p class="set-desc" data-zh="每天首次打开会自动检查一次 GitHub 上的最新版本；网页版会下载到浏览器缓存并在下次刷新时生效，本地 file:// 打开则只下载文件、需手动替换。" data-en="Once a day the page checks the latest version on GitHub. On the web the new files are cached and applied on reload; with file:// they are only downloaded and must be replaced manually.">每天首次打开会自动检查一次 GitHub 上的最新版本；网页版会下载到浏览器缓存并在下次刷新时生效，本地 file:// 打开则只下载文件、需手动替换。</p>
+                  <div class="library-actions">
+                    <button type="button" id="verCheckBtn" data-zh="立即检查更新" data-en="Check for updates">立即检查更新</button>
+                    <label class="set-desc"><span data-zh="更新策略" data-en="Strategy">更新策略</span>
+                      <select id="updStrategy">
+                        <option value="ask" data-zh="每次询问" data-en="Ask every time">每次询问</option>
+                        <option value="auto-update" data-zh="自动下载并更新" data-en="Auto download &amp; update">自动下载并更新</option>
+                        <option value="auto-download" data-zh="自动下载（下次启动生效）" data-en="Auto download (next launch)">自动下载（下次启动生效）</option>
+                        <option value="notify" data-zh="仅提醒" data-en="Notify only">仅提醒</option>
+                      </select>
+                    </label>
+                    <label class="set-desc"><span data-zh="下载通道" data-en="Channel">下载通道</span>
+                      <select id="updChannelSet">
+                        <option value="direct" data-zh="直连 GitHub" data-en="Direct">直连 GitHub</option>
+                        <option value="jsdelivr" data-zh="加速镜像（jsDelivr）" data-en="CDN mirror (jsDelivr)">加速镜像（jsDelivr）</option>
+                      </select>
+                    </label>
+                  </div>
+                  <p class="set-desc" id="verStatus"></p>
                 </section>
 
           <section class="set-sec">

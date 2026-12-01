@@ -464,6 +464,26 @@ body.hsr-playing .bg-layer{opacity:0}
 .anim-genshin .roll-card.winner{animation:winPop .85s cubic-bezier(.2,1.4,.3,1)}
 .anim-genshin .draw-hint{color:rgba(255,238,200,.9)}
 
+/* ---------- 版本徽标 / 检查中动画 ---------- */
+.ver-chip{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:inherit;font:inherit;
+  font-size:12px;letter-spacing:.04em;cursor:pointer;transition:background .2s,border-color .2s}
+.ver-chip:hover{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.3)}
+.ver-chip.busy{opacity:.7;cursor:progress}
+.ver-dot{width:7px;height:7px;border-radius:50%;background:#ff5d5d;box-shadow:0 0 0 3px rgba(255,93,93,.18)}
+.upd-spin{display:flex;align-items:center;gap:10px;font-size:13px;padding:6px 0}
+.upd-spin i{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.22);
+  border-top-color:#6cc4ff;animation:updSpin .8s linear infinite}
+@keyframes updSpin{to{transform:rotate(360deg)}}
+#updateModal [hidden]{display:none!important}
+#updError{white-space:pre-line}
+
+/* ---------- 版本更新进度条 ---------- */
+.upd-bar{height:6px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;margin:10px 0 4px}
+.upd-bar i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#6cc4ff,#9d7bff);transition:width .25s ease}
+#verStatus:empty,#updProgress:empty{display:none}
+#updateModal .modal-foot{flex-wrap:wrap;gap:10px}
+
 /* ---------- 纯 CSS 演出（零资源 / 零解码，低配与弱网的兜底） ---------- */
 /* 🫧 粒子：细碎光点上浮 + 中心辉光呼吸；只动 transform，不触发重排重绘 */
 .anim-particle .fx-layer::before{

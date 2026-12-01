@@ -536,6 +536,8 @@
       weights: { enabled: false, mult: { 5: 5, 4: 4, 3: 3, 2: 2, 1: 1 } },
       pity: { enabled: false, tenFour: true, fiftyFive: true, c5: 0, lucky: false, luckyStep: 1 },
       sound: { enabled: true, volume: 60, master: 100, bgmVolume: 0, bgmTrack: 'calm' },
+      /* 版本更新：ask 每次询问 / auto-update 自动下载并更新 / auto-download 仅下载 / notify 仅提醒 */
+      update: { strategy: 'ask', channel: 'direct', skipped: [] },
       speech: { enabled: false, rate: 1, pitch: 1, voice: '' },
       skin: 'liquid', sort: 'order', sortDir: 'asc', filter: 'all', group: 'all', search: '',
       groupColors: {},
@@ -866,7 +868,12 @@
               spaceDraw: !(scRaw.spaceDraw === false),
               keys: keys
             },
-            guideSeen: !!S.guideSeen
+            guideSeen: !!S.guideSeen,
+            update: {
+              strategy: ['ask', 'auto-update', 'auto-download', 'notify'].indexOf(S.update && S.update.strategy) >= 0 ? S.update.strategy : 'ask',
+              channel: S.update && S.update.channel === 'jsdelivr' ? 'jsdelivr' : 'direct',
+              skipped: Array.isArray(S.update && S.update.skipped) ? S.update.skipped.filter(function (x) { return typeof x === 'string'; }).slice(0, 20) : []
+            }
           };
           // 范围与分组保持一致：分组为「全部」时范围必然是全部名单
           if (state.settings.group === 'all') state.settings.scope = 'all';
@@ -3957,6 +3964,373 @@
       toast(L === 'en' ? 'All assets downloaded' : '资源已全部下载', 'ok');
     }
   }
+  /* ---------------- 版本检测与在线更新 ----------------
+     首开每日一次检查 version.json；按策略（询问 / 自动下载并更新 / 仅下载 / 仅提醒）处理；
+     下载到独立 CacheStorage → 通知 SW 切换 → 刷新；启动失败自动回滚上一版本。
+     注意：file:// 无法写入自身文件，只提供「下载后手动替换」。 */
+  var APP_VERSION = '1.2.0';
+  var UPD = { owner: 'OStarsO', repo: 'CAS', branch: 'main' };
+  var UPD_BASE = {
+    direct: 'https://raw.githubusercontent.com/' + UPD.owner + '/' + UPD.repo + '/' + UPD.branch + '/',
+    jsdelivr: 'https://cdn.jsdelivr.net/gh/' + UPD.owner + '/' + UPD.repo + '@' + UPD.branch + '/'
+  };
+  var UPD_FILES = ['index.html', 'styles.css', 'app.js', 'core.js', 'sw.js', 'manifest.webmanifest', 'icon.svg', 'xlsx.b64.js', 'version.json'];
+  var UPD_META_KEY = 'cas_upd_meta_v1';
+  var UPD_PEND_KEY = 'cas_upd_pending_v1';
+  var updInfo = null;
+  var updBusy = false;
+
+  function updMeta() { try { return JSON.parse(localStorage.getItem(UPD_META_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function setUpdMeta(o) { try { localStorage.setItem(UPD_META_KEY, JSON.stringify(o)); } catch (e) { } }
+  function updBase() { return UPD_BASE[(state.settings.update || {}).channel] || UPD_BASE.direct; }
+  function updStatus(txt) { var el = $('#verStatus'); if (el) el.textContent = txt || ''; }
+  function setUpdProgress(done, total, label) {
+    var bar = $('#updBar'), txt = $('#updProgress');
+    if (bar) bar.style.width = Math.max(0, Math.min(100, total ? (done / total) * 100 : 0)) + '%';
+    if (txt) txt.textContent = label || '';
+  }
+  function renderUpdateMeta() {
+    var now = $('#verNow'); if (now) now.textContent = 'v' + APP_VERSION;
+    var meta = updMeta(), last = $('#verLast');
+    if (last) {
+      last.textContent = meta.lastCheck
+        ? (lang() === 'en' ? (' · last checked ' + meta.lastCheck) : (' · 上次检查 ' + meta.lastCheck))
+        : (lang() === 'en' ? ' · not checked yet' : ' · 尚未检查');
+    }
+    var s = $('#updStrategy'); if (s) s.value = (state.settings.update || {}).strategy || 'ask';
+    var c = $('#updChannelSet'); if (c) c.value = (state.settings.update || {}).channel || 'direct';
+    /* 顶部版本徽标：有新版本且未被跳过时显示红点 */
+    var newer = meta.lastRemote && __core__.cmpVersion(meta.lastRemote, APP_VERSION) > 0 &&
+      ((state.settings.update || {}).skipped || []).indexOf(meta.lastRemote) < 0;
+    setVerChip(newer ? 'update' : 'idle');
+  }
+  function setVerChip(mode) {
+    var chip = $('#verChip'), txt = $('#verChipText'), dot = $('#verChipDot');
+    if (txt) txt.textContent = 'v' + APP_VERSION;
+    if (chip) chip.classList.toggle('busy', mode === 'checking');
+    if (dot) { if (mode === 'update') dot.removeAttribute('hidden'); else dot.setAttribute('hidden', ''); }
+  }
+  /* 更新弹窗状态机：checking / available / working / done / latest / failed / skipped */
+  var updState = 'idle';
+  function showEl(el, on) { if (!el) return; if (on) el.removeAttribute('hidden'); else el.setAttribute('hidden', ''); }
+  function setUpdState(state, data) {
+    data = data || {};
+    updState = state;
+    var m = $('#updateModal'); if (!m) return;
+    var L = lang();
+    var title = $('#updTitle'), spin = $('#updSpin'), verdict = $('#updVerdict'), chWrap = $('#updChannelWrap');
+    var errEl = $('#updError'), barWrap = $('#updBarWrap'), prog = $('#updProgress');
+    var bApply = $('#updApply'), bDl = $('#updDownload'), bNotify = $('#updNotify');
+    var bSkip = $('#updSkip'), bRetry = $('#updRetry'), bClose = $('#updClose');
+    var vLine = $('#updVerLine'), notes = $('#updNotes'), metaLine = $('#updMetaLine');
+
+    showEl(spin, false); showEl(verdict, false); showEl(chWrap, false);
+    showEl(errEl, false); showEl(barWrap, false);
+    showEl(bApply, false); showEl(bDl, false); showEl(bNotify, false); showEl(bSkip, false);
+    showEl(bRetry, false); showEl(bClose, true);
+    if (prog) prog.textContent = '';
+
+    if (state === 'checking') {
+      title.textContent = L === 'en' ? 'Checking for updates' : '检查更新';
+      showEl(spin, true);
+    } else if (state === 'latest') {
+      title.textContent = L === 'en' ? 'You are up to date' : '已是最新版本';
+      vLine.textContent = 'v' + APP_VERSION;
+      notes.textContent = L === 'en' ? 'You already have the latest version.' : '当前已是最新版本，无需更新。';
+      metaLine.textContent = data.meta || '';
+      showEl(verdict, true); showEl(bRetry, true);
+    } else if (state === 'failed') {
+      title.textContent = L === 'en' ? 'Check failed' : '检查失败';
+      var txt = data.error || (L === 'en' ? 'Network or repository unreachable. Try the CDN mirror later.' : '网络或仓库不可达。可稍后重试，或在下面切换加速镜像。');
+      if (data.attempts && data.attempts.length) {
+        var names = { direct: 'GitHub 直连', jsdelivr: '加速镜像', local: '同源' };
+        txt += '\n' + (L === 'en' ? 'Tried: ' : '已尝试：') + data.attempts.map(function (a) {
+          var nm = L === 'en' ? ({ direct: 'direct', jsdelivr: 'mirror', local: 'local' }[a.ch] || a.ch) : (names[a.ch] || a.ch);
+          return nm + '（' + a.status + '）';
+        }).join(' · ');
+      }
+      errEl.textContent = txt;
+      showEl(errEl, true); showEl(bRetry, true);
+      if (data.allowChannel) showEl(chWrap, true);
+    } else if (state === 'skipped') {
+      title.textContent = L === 'en' ? 'Version skipped' : '该版本已跳过';
+      errEl.textContent = 'v' + (data.version || '') + (L === 'en' ? ' was skipped and will not prompt again.' : ' 已被跳过，之后不再提示。');
+      showEl(errEl, true);
+    } else if (state === 'available' || state === 'working' || state === 'done') {
+      var ver = (data.version || (updInfo && updInfo.version) || '');
+      title.textContent = state === 'working'
+        ? (L === 'en' ? 'Updating…' : '正在更新…')
+        : (state === 'done'
+          ? (L === 'en' ? 'Download complete' : '更新包已就绪')
+          : ((L === 'en' ? 'New version v' : '发现新版本 v') + ver));
+      vLine.textContent = 'v' + ver + (L === 'en' ? '  (current v' : '（当前 v') + APP_VERSION + (L === 'en' ? ')' : '）');
+      notes.textContent = (data.notes || (updInfo && updInfo.notes)) || (L === 'en' ? 'No release notes.' : '暂无更新说明。');
+      metaLine.textContent = data.meta || '';
+      showEl(verdict, true);
+      if (state === 'available') {
+        showEl(chWrap, true);
+        showEl(bApply, true); showEl(bDl, true); showEl(bNotify, true); showEl(bSkip, true);
+        if (data.auto) {
+          if (prog) prog.textContent = L === 'en' ? 'Starting automatic update…' : '正在按你的策略自动更新…';
+        }
+      } else if (state === 'working') {
+        showEl(barWrap, true);
+        showEl(bClose, false);
+      } else {
+        showEl(bClose, true);
+      }
+    }
+    if (!m.classList.contains('active')) openModal(m);
+  }
+  function closeUpd() { closeEl($('#updateModal')); }
+  /* 候选通道：所选通道优先，其次另一个通道，最后同源（file:// 下同源会被 CORS 拒绝，跳过）。
+     任何一路拿到 version.json 即成功，避免"选错通道就永远检查失败"。 */
+  function updCandidates() {
+    var ch = (state.settings.update || {}).channel || 'direct';
+    var order = ch === 'jsdelivr' ? ['jsdelivr', 'direct'] : ['direct', 'jsdelivr'];
+    var list = order.map(function (k) { return { key: k, base: UPD_BASE[k] }; });
+    list.push({ key: 'local', base: '' });
+    return list;
+  }
+  async function fetchVersionInfo() {
+    var attempts = [], cands = updCandidates();
+    for (var i = 0; i < cands.length; i++) {
+      var c = cands[i];
+      if (c.key === 'local' && location.protocol === 'file:') continue;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 6000) : 0;
+      try {
+        var r = await fetch(c.base + 'version.json?ts=' + Date.now(), {
+          cache: 'no-store', signal: ctrl ? ctrl.signal : undefined
+        });
+        if (timer) clearTimeout(timer);
+        if (!r.ok) { attempts.push({ ch: c.key, status: r.status }); continue; }
+        var j = await r.json();
+        if (j && j.version) return { info: j, attempts: attempts, from: c.key };
+        attempts.push({ ch: c.key, status: 'bad-json' });
+      } catch (e) {
+        if (timer) clearTimeout(timer);
+        attempts.push({ ch: c.key, status: (e && e.name === 'AbortError') ? 'timeout' : 'network' });
+      }
+    }
+    var err = new Error('unreachable');
+    err.attempts = attempts;
+    throw err;
+  }
+  async function checkUpdate(opt) {
+    opt = opt || {};
+    if (updBusy) return 'busy';
+    var L = lang(), today = __core__.todayKey(), meta = updMeta();
+    if (!opt.force && !__core__.needDailyCheck(meta.lastCheck, today)) return 'skip-day';
+    updBusy = true;
+    setVerChip('checking');
+    updStatus(L === 'en' ? 'Checking for updates…' : '正在检查更新…');
+    /* 手动检查立刻显示「检查中」；自动检查用顶部徽标+设置页文案表示进度，结束后再弹结果 */
+    if (opt.manual) setUpdState('checking');
+    var info = null, got = null;
+    try {
+      got = await fetchVersionInfo();
+      info = got.info;
+    } catch (e) {
+      updBusy = false;
+      setVerChip('idle');
+      var attempts = (e && e.attempts) || [];
+      /* 离线 + 自动检查：静默跳过，不写当日记录，联网后再试 */
+      if (!opt.manual && navigator.onLine === false) {
+        updStatus(L === 'en' ? 'Offline — will retry when back online' : '当前离线，联网后会自动重试');
+        return 'offline';
+      }
+      meta.lastCheck = today; meta.lastError = 'unreachable'; meta.lastAttempts = attempts;
+      setUpdMeta(meta); renderUpdateMeta();
+      var all404 = attempts.length && attempts.every(function (a) { return a.status === 404; });
+      var msg = all404
+        ? (L === 'en' ? 'The repository has no version.json yet — this release was not published.' : '仓库里还没有 version.json：这次发布还没上传版本清单，推上去之后就能检查了。')
+        : (L === 'en' ? 'Cannot reach the update server (network restricted, TLS blocked or timeout). Try the CDN mirror.' : '连不上更新服务器：可能被网络限制、证书被拦截或超时，可切换加速镜像后重试。');
+      updStatus(msg);
+      setUpdState('failed', { error: msg, allowChannel: true, attempts: attempts });
+      return 'error';
+    }
+    meta.lastCheck = today; meta.lastRemote = info.version; delete meta.lastError;
+    setUpdMeta(meta); renderUpdateMeta();
+    var dec = __core__.updateDecision(info.version, APP_VERSION, {
+      strategy: (state.settings.update || {}).strategy,
+      skipped: (state.settings.update || {}).skipped || []
+    });
+    updBusy = false;
+    var metaLine = (L === 'en' ? 'Current v' : '当前 v') + APP_VERSION + (L === 'en' ? ' · checked ' : ' · 检查于 ') + today;
+    if (got && got.from && got.from !== ((state.settings.update || {}).channel || 'direct')) {
+      metaLine += (L === 'en' ? ' · fetched via ' : ' · 经由 ') + (got.from === 'jsdelivr' ? (L === 'en' ? 'CDN mirror' : '加速镜像') : (L === 'en' ? 'local' : '同源'));
+    }
+    if (dec === 'none') setVerChip('idle');
+    if (dec === 'none') {
+      updStatus(L === 'en' ? ('Up to date (v' + APP_VERSION + ')') : ('已是最新版本 v' + APP_VERSION));
+      setUpdState('latest', { meta: metaLine });
+      return dec;
+    }
+    if (dec === 'skipped') {
+      updStatus('v' + info.version + (L === 'en' ? ' is skipped' : ' 已跳过'));
+      setUpdState('skipped', { version: info.version });
+      return dec;
+    }
+    updInfo = info;
+    if (dec === 'notify') {
+      updStatus((L === 'en' ? 'New version v' : '发现新版本 v') + info.version + (L === 'en' ? ' (notify only)' : '（仅提醒）'));
+      setUpdState('available', { version: info.version, notes: info.notes, meta: metaLine });
+      return dec;
+    }
+    if (dec === 'prompt') {
+      updStatus((L === 'en' ? 'New version v' : '发现新版本 v') + info.version);
+      setUpdState('available', { version: info.version, notes: info.notes, meta: metaLine });
+      return dec;
+    }
+    /* auto-update / auto-download：先弹出检查结果，再按策略自动继续 */
+    updStatus((L === 'en' ? 'New version v' : '发现新版本 v') + info.version);
+    setUpdState('available', { version: info.version, notes: info.notes, meta: metaLine, auto: true });
+    return runUpdate(info, dec === 'auto-update' ? 'apply' : 'download');
+  }
+  async function runUpdate(info, mode) {
+    if (updBusy) return 'busy';
+    updBusy = true;
+    var L = lang(), files = (info.files && info.files.length ? info.files : UPD_FILES), total = files.length;
+    var isFile = location.protocol === 'file:';
+    setUpdState('working', { version: info.version, notes: info.notes });
+    try {
+      if (isFile) {
+        /* 本地打开时浏览器无权改写磁盘文件：逐个下载到下载目录，由用户替换 */
+        for (var i = 0; i < total; i++) {
+          setUpdProgress(i, total, (L === 'en' ? 'Downloading ' : '下载中 ') + (i + 1) + '/' + total + ' · ' + files[i]);
+          var r0 = await fetch(updBase() + files[i] + '?ts=' + Date.now(), { cache: 'no-store' });
+          if (!r0.ok) throw new Error('HTTP ' + r0.status + ' ' + files[i]);
+          var b = await r0.blob();
+          var url = URL.createObjectURL(b);
+          var a = document.createElement('a');
+          a.href = url; a.download = files[i];
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(function (u) { return function () { URL.revokeObjectURL(u); }; }(url), 5000);
+          await wait(200);
+        }
+        setUpdProgress(total, total, L === 'en' ? 'Downloaded — replace the files in the project folder' : '已下载：请把文件替换到项目目录后刷新');
+        updStatus(L === 'en' ? 'Downloaded, manual replace required (file://)' : '已下载，本地打开需手动替换文件');
+        toast(L === 'en' ? 'Downloaded — replace files manually' : '已下载，请手动替换项目文件', 'ok');
+        updBusy = false;
+        setUpdState('done', { version: info.version });
+        return 'file-download';
+      }
+      if (!('caches' in window)) throw new Error('CacheStorage unavailable');
+      var cacheName = 'cas-app-' + info.version;
+      var cache = await caches.open(cacheName);
+      for (var k = 0; k < total; k++) {
+        var f = files[k];
+        setUpdProgress(k, total, (L === 'en' ? 'Downloading ' : '下载中 ') + (k + 1) + '/' + total + ' · ' + f);
+        var res = await fetch(updBase() + f + '?ts=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + f);
+        await cache.put(new Request(new URL(f, location.href).href), res.clone());
+      }
+      setUpdProgress(total, total, L === 'en' ? 'Download complete' : '下载完成');
+      try { localStorage.setItem(UPD_PEND_KEY, JSON.stringify({ from: APP_VERSION, to: info.version, at: Date.now() })); } catch (e) { }
+      if (mode === 'download') {
+        updBusy = false;
+        updStatus((L === 'en' ? 'v' : '已下载 v') + info.version + (L === 'en' ? ' — applied on next launch' : '，下次启动自动应用'));
+        toast(L === 'en' ? 'Downloaded — applied on next launch' : '已下载，下次启动自动应用', 'ok');
+        setUpdState('done', { version: info.version });
+        return 'downloaded';
+      }
+      var ack = await swPost({ type: 'SWITCH', name: cacheName, version: info.version });
+      if (!ack || !ack.ok) throw new Error('Service Worker switch failed');
+      updStatus(L === 'en' ? 'Updating — reloading…' : '更新完成，正在刷新…');
+      toast(L === 'en' ? 'Updated — reloading…' : '更新完成，正在刷新…', 'ok');
+      setTimeout(function () { location.reload(); }, 350);
+      return 'applied';
+    } catch (e) {
+      updBusy = false;
+      setUpdProgress(0, 0, '');
+      var failMsg = L === 'en' ? 'Update failed — the previous version is kept.' : '更新失败，已保留原版本，可稍后重试。';
+      rollbackUpdate(failMsg);
+      setUpdState('failed', { error: failMsg + (L === 'en' ? '' : '（' + ((e && e.message) || '') + '）'), allowChannel: true });
+      return 'error';
+    }
+  }
+  /* 与 SW 通信并等待回执，确保切换完成后再刷新 */
+  function swPost(msg) {
+    return new Promise(function (resolve) {
+      try {
+        if (!navigator.serviceWorker || !navigator.serviceWorker.controller) return resolve(null);
+        var ch = new MessageChannel();
+        var t = setTimeout(function () { resolve(null); }, 3000);
+        ch.port1.onmessage = function (e) { clearTimeout(t); resolve(e.data); };
+        navigator.serviceWorker.controller.postMessage(msg, [ch.port2]);
+      } catch (e) { resolve(null); }
+    });
+  }
+  /* 回滚：通知 SW 切回上一份缓存并刷新；本地无 SW 时仅提示 */
+  function rollbackUpdate(msg) {
+    try { localStorage.removeItem(UPD_PEND_KEY); } catch (e) { }
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'ROLLBACK' });
+    }
+    updStatus(msg || '已回滚到上一版本');
+    toast(msg || '已回滚到上一版本', 'err');
+  }
+  /* 启动守卫：更新后若 12s 内没有跑到 init 末尾，说明新版本起不来 → 自动回滚 */
+  function updBootGuard() {
+    var pend = null;
+    try { pend = JSON.parse(localStorage.getItem(UPD_PEND_KEY) || 'null'); } catch (e) { }
+    if (!pend) return;
+    /* 已经加载到目标版本 → 更新成功，直接确认 */
+    if (pend.to && __core__.cmpVersion(APP_VERSION, pend.to) >= 0) {
+      try { localStorage.removeItem(UPD_PEND_KEY); } catch (e0) { }
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'CONFIRM', version: APP_VERSION });
+      }
+      return;
+    }
+    /* 上次只下载未应用（策略「仅下载」）→ 这次启动时切到已下载的缓存并刷新一次 */
+    if (pend.to && 'caches' in window && sessionStorage.getItem('cas_upd_auto') !== pend.to) {
+      (async function () {
+        try {
+          var has = await caches.has('cas-app-' + pend.to);
+          if (!has) { localStorage.removeItem(UPD_PEND_KEY); return; }
+          sessionStorage.setItem('cas_upd_auto', pend.to);
+          var ack = await swPost({ type: 'SWITCH', name: 'cas-app-' + pend.to, version: pend.to });
+          if (ack && ack.ok) { location.reload(); return; }
+        } catch (e) { }
+        try { localStorage.removeItem(UPD_PEND_KEY); } catch (e2) { }
+      })();
+      return;
+    }
+    window.__updBootTimer = setTimeout(function () {
+      try { localStorage.removeItem(UPD_PEND_KEY); } catch (e) { }
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'ROLLBACK' });
+      }
+      setTimeout(function () { location.reload(); }, 300);
+    }, 12000);
+  }
+  function autoCheckWhenIdle(tries) {
+    tries = tries || 0;
+    var guide = document.getElementById('guideModal');
+    var busy = (document.getElementById('drawOverlay') || {}).classList && document.getElementById('drawOverlay').classList.contains('active');
+    busy = busy || document.body.classList.contains('hsr-playing') || (guide && guide.classList.contains('active'));
+    if (busy && tries < 20) { setTimeout(function () { autoCheckWhenIdle(tries + 1); }, 1500); return; }
+    checkUpdate({ force: false });
+  }
+  function confirmBoot() {
+    if (!window.__updBootTimer) return;
+    clearTimeout(window.__updBootTimer); window.__updBootTimer = null;
+    try { localStorage.removeItem(UPD_PEND_KEY); } catch (e) { }
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'CONFIRM', version: APP_VERSION });
+    }
+  }
+  function syncUpdChannel() {
+    var cur = (state.settings.update || {}).channel || 'direct';
+    $$('#updChannelSeg button').forEach(function (b) { b.classList.toggle('active', b.dataset.ch === cur); });
+  }
+  function openUpdateModal(info) {
+    updInfo = info;
+    setUpdState('available', { version: (info && info.version) || '', notes: info && info.notes });
+  }
+
   /* 读取背景图片：压到最长边 1600px、JPEG 0.72，尽量少占 localStorage */
   function readBgImage(file) {
     return new Promise(function (resolve, reject) {
@@ -7547,6 +7921,67 @@
       downloadAnimRes();
     });
 
+    // 版本与更新
+    var verCheckBtn = $('#verCheckBtn');
+    if (verCheckBtn) verCheckBtn.addEventListener('click', function () {
+      Sfx.play('click', 0.5);
+      checkUpdate({ force: true, manual: true });
+    });
+    var updStrategyEl = $('#updStrategy');
+    if (updStrategyEl) updStrategyEl.addEventListener('change', function () {
+      var v = ['ask', 'auto-update', 'auto-download', 'notify'].indexOf(updStrategyEl.value) >= 0 ? updStrategyEl.value : 'ask';
+      state.settings.update.strategy = v;
+      save();
+      toast(lang() === 'en' ? 'Update strategy saved' : '更新策略已保存', 'ok');
+    });
+    var updChannelSetEl = $('#updChannelSet');
+    if (updChannelSetEl) updChannelSetEl.addEventListener('change', function () {
+      state.settings.update.channel = updChannelSetEl.value === 'jsdelivr' ? 'jsdelivr' : 'direct';
+      save(); syncUpdChannel();
+    });
+    var updChSeg = $('#updChannelSeg');
+    if (updChSeg) updChSeg.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-ch]') : null;
+      if (!b) return;
+      state.settings.update.channel = b.dataset.ch === 'jsdelivr' ? 'jsdelivr' : 'direct';
+      save(); syncUpdChannel(); renderUpdateMeta();
+    });
+    var updApplyEl = $('#updApply');
+    if (updApplyEl) updApplyEl.addEventListener('click', function () {
+      if (updInfo) runUpdate(updInfo, 'apply');
+    });
+    var updDownloadEl = $('#updDownload');
+    if (updDownloadEl) updDownloadEl.addEventListener('click', function () {
+      if (!updInfo) return;
+      runUpdate(updInfo, 'download');
+    });
+    var updNotifyEl = $('#updNotify');
+    if (updNotifyEl) updNotifyEl.addEventListener('click', function () {
+      closeEl($('#updateModal'));
+      updStatus(lang() === 'en' ? 'Reminded — update any time in Settings' : '已记录：可在「设置 → 版本与更新」里更新');
+      toast(lang() === 'en' ? 'Noted — update from Settings anytime' : '已记录，可在设置里随时更新', 'ok');
+    });
+    var verChipEl = $('#verChip');
+    if (verChipEl) verChipEl.addEventListener('click', function () {
+      Sfx.play('click', 0.5);
+      checkUpdate({ force: true, manual: true });
+    });
+    var updCloseEl = $('#updClose');
+    if (updCloseEl) updCloseEl.addEventListener('click', function () { closeUpd(); });
+    var updRetryEl = $('#updRetry');
+    if (updRetryEl) updRetryEl.addEventListener('click', function () { checkUpdate({ force: true, manual: true }); });
+    var updSkipEl = $('#updSkip');
+    if (updSkipEl) updSkipEl.addEventListener('click', function () {
+      if (updInfo && updInfo.version) {
+        var list = state.settings.update.skipped || (state.settings.update.skipped = []);
+        if (list.indexOf(updInfo.version) < 0) list.push(updInfo.version);
+        if (list.length > 20) state.settings.update.skipped = list.slice(-20);
+        save();
+      }
+      closeEl($('#updateModal'));
+      toast(lang() === 'en' ? 'This version is skipped' : '已跳过该版本', 'ok');
+    });
+
     // 名单库
     var libBox = $('#libList');
     if (libBox) libBox.addEventListener('click', function (e) {
@@ -8475,6 +8910,7 @@
 
   /* ---------------- 启动 ---------------- */
   function init() {
+    updBootGuard();   /* 上一次更新后若起不来，自动回滚 */
     loadLibs();
     loadState();
     applyTheme();
@@ -8529,6 +8965,10 @@
           : '当前为可重复模式：忽略已抽中标记，排行榜按抽中次数', 'ok');
       }, 2200);
     }
+    renderUpdateMeta();
+    /* 每天首次打开自动检查一次（延后 1.5s；若引导弹窗/抽卡还在进行则顺延） */
+    setTimeout(function () { autoCheckWhenIdle(0); }, 1500);
+    confirmBoot();   /* 新版本启动成功，通知 SW 清理旧缓存 */
   }
 
   /* 模块共享命名空间：seat.js / draw.js / points.js / importer.js 通过它读写共享状态与互调 */
@@ -8552,6 +8992,16 @@
   C.hsrTier = hsrTier; C.playIntro = playIntro; C.applyAnimBg = applyAnimBg;
   C.setIntroLite = function (v) { introLiteForce = (v === null || v === undefined) ? null : !!v; };
   C.introLite = introLite;
+  C.APP_VERSION = APP_VERSION;
+  C.checkUpdate = checkUpdate;
+  C.runUpdate = runUpdate;
+  C.rollbackUpdate = rollbackUpdate;
+  C.updMeta = updMeta;
+  C.openUpdateModal = openUpdateModal;
+  C.confirmBoot = confirmBoot;
+  C.swPost = swPost;   /* 测试/排障：直接与 SW 通信 */
+  C.setUpdState = setUpdState;
+  C.updStateInfo = function () { return updState; };
   C.ANIM_RES = ANIM_RES; C.checkAnimRes = checkAnimRes; C.downloadAnimRes = downloadAnimRes;
   C.loadSheetJS = loadSheetJS; C.sheetNamesOf = sheetNamesOf; C.sheetToText = sheetToText; C.fillSheetSelect = fillSheetSelect; C.readFileText = readFileText;
   C.applyPoints = applyPoints; C.exportPoints = exportPoints; C.recountPoints = recountPoints;
